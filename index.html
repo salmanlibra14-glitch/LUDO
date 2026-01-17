@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <title>Ludo Matte - Pro Edition</title>
+    <script src="https://www.gstatic.com/firebasejs/9.1.3/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.1.3/firebase-database-compat.js"></script>
+    <style>
+        :root { --red: #b91c1c; --green: #15803d; --blue: #1d4ed8; --yellow: #ca8a04; --bg: #020617; }
+        body { background: var(--bg); display: flex; flex-direction: column; align-items: center; font-family: sans-serif; margin: 0; padding: 10px; overflow: hidden; }
+        .setup-screen { background: #0f172a; padding: 25px; border-radius: 15px; border: 2px solid #1e293b; width: 320px; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,0.6); z-index: 100; }
+        input, select, button { width: 100%; padding: 12px; margin: 10px 0; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: white; font-size: 14px; }
+        .btn-start { background: #2563eb !important; display: none; }
+        button { background: #15803d; cursor: pointer; border: none; font-weight: bold; transition: 0.2s; }
+        button:hover { background: #16a34a; }
+        .game-container { display: none; gap: 20px; align-items: flex-start; margin-top: 10px; }
+        .chat-box { width: 260px; height: 610px; background: #0f172a; border: 2px solid #1e293b; border-radius: 12px; display: flex; flex-direction: column; }
+        .chat-messages { flex: 1; overflow-y: auto; padding: 12px; font-size: 13px; display: flex; flex-direction: column; gap: 8px; background: #020617; color: white; }
+        .chat-msg-item { padding: 8px; border-radius: 8px; background: #1e293b; border-left: 3px solid transparent; }
+        .board-box { border: 12px solid #1e293b; background: #fff; border-radius: 10px; position: relative; }
+        canvas { display: block; cursor: pointer; }
+        .p-ui { background: #0f172a; padding: 12px; border-radius: 15px; text-align: center; border: 2px solid #1e293b; width: 110px; margin-bottom: 10px; opacity: 0.3; transition: 0.4s; }
+        .joined { opacity: 1; }
+        .active { border-color: #fff; box-shadow: 0 0 20px rgba(255,255,255,0.4); transform: scale(1.05); }
+        .dice { font-size: 50px; cursor: pointer; transition: transform 0.1s; display: inline-block; }
+        .dice.rolling { animation: shake 0.2s infinite; }
+        @keyframes shake { 0% {transform: rotate(0deg)} 50% {transform: rotate(15deg)} 100% {transform: rotate(-15deg)} }
+        #status-msg { background: #2563eb; color: #fff; padding: 8px 25px; border-radius: 30px; margin-top: 15px; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div class="setup-screen" id="ui-overlay">
+    <h2 style="color:white; margin:0 0 15px 0;">LUDO MATTE</h2>
+    <input type="text" id="playerName" placeholder="Apna Naam">
+    <input type="text" id="roomId" placeholder="Room ID">
+    <select id="pickColor">
+        <option value="Red">RED (ADMIN)</option>
+        <option value="Green">GREEN</option>
+        <option value="Yellow">YELLOW</option>
+        <option value="Blue">BLUE</option>
+    </select>
+    <button onclick="enterGame()">JOIN GAME</button>
+</div>
+
+<div class="game-container" id="game-main">
+    <div class="chat-box">
+        <div style="padding:12px; text-align:center; font-weight:bold; color:white;">💬 CHAT</div>
+        <div class="chat-messages" id="chat-msgs"></div>
+        <div style="padding:10px; display:flex; gap:5px;">
+            <input type="text" id="chatInput" placeholder="Hi..." onkeypress="if(event.key==='Enter') sendChat()">
+            <button style="width:40px;" onclick="sendChat()">➤</button>
+        </div>
+        <button id="adminStartBtn" class="btn-start" onclick="startGame()">🚀 START GAME</button>
+    </div>
+
+    <div style="display: flex; align-items: center; gap: 20px;">
+        <div class="side-panel">
+            <div id="ui-Red" class="p-ui"><div id="dice-Red" class="dice" onclick="handleRoll('Red')">⚀</div><br><b style="color:#ef4444">RED</b><br><small id="name-Red">-</small></div>
+            <div id="ui-Blue" class="p-ui"><div id="dice-Blue" class="dice" onclick="handleRoll('Blue')">⚀</div><br><b style="color:#3b82f6">BLUE</b><br><small id="name-Blue">-</small></div>
+        </div>
+        <div class="board-box"><canvas id="ludoCanvas" width="600" height="600"></canvas></div>
+        <div class="side-panel">
+            <div id="ui-Green" class="p-ui"><div id="dice-Green" class="dice" onclick="handleRoll('Green')">⚀</div><br><b style="color:#22c55e">GREEN</b><br><small id="name-Green">-</small></div>
+            <div id="ui-Yellow" class="p-ui"><div id="dice-Yellow" class="dice" onclick="handleRoll('Yellow')">⚀</div><br><b style="color:#eab308">YELLOW</b><br><small id="name-Yellow">-</small></div>
+        </div>
+    </div>
+</div>
+
+<div id="status-msg" style="display:none;">Waiting...</div>
+
+<script>
+const firebaseConfig = {
+    apiKey: "qaEL9g.S1MSAw:ODgWlxAZLgK5BqJPO_SUjrDzxAL1NLW08sdQXakuzR4",
+    databaseURL: "https://ludo-deep-matte-default-rtdb.firebaseio.com", 
+    projectId: "ludo-deep-matte"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+let currentRoom = '', myName = '', myColor = '', gameStarted = false;
+const canvas = document.getElementById('ludoCanvas'); const ctx = canvas.getContext('2d');
+const S = 40; 
+const COLORS = { Red: '#b91c1c', Green: '#15803d', Blue: '#1d4ed8', Yellow: '#ca8a04' };
+const icons = ['⚀','⚁','⚂','⚃','⚄','⚅'];
+const SAFE_SPOTS = [1, 9, 14, 22, 27, 35, 40, 48]; // Basic Safe Stars
+
+let tokens = {
+    Red:    { s: 0,  c: COLORS.Red, p: [{pos:-1,hx:1.5,hy:1.5},{pos:-1,hx:4.5,hy:1.5},{pos:-1,hx:1.5,hy:4.5},{pos:-1,hx:4.5,hy:4.5}] },
+    Green:  { s: 13, c: COLORS.Green, p: [{pos:-1,hx:10.5,hy:1.5},{pos:-1,hx:13.5,hy:1.5},{pos:-1,hx:10.5,hy:4.5},{pos:-1,hx:13.5,hy:4.5}] },
+    Yellow: { s: 26, c: COLORS.Yellow, p: [{pos:-1,hx:10.5,hy:10.5},{pos:-1,hx:13.5,hy:10.5},{pos:-1,hx:10.5,hy:13.5},{pos:-1,hx:13.5,hy:13.5}] },
+    Blue:   { s: 39, c: COLORS.Blue, p: [{pos:-1,hx:1.5,hy:10.5},{pos:-1,hx:4.5,hy:10.5},{pos:-1,hx:1.5,hy:13.5},{pos:-1,hx:4.5,hy:13.5}] }
+};
+
+const mainPath = [[1,6],[2,6],[3,6],[4,6],[5,6],[6,5],[6,4],[6,3],[6,2],[6,1],[6,0],[7,0],[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[9,6],[10,6],[11,6],[12,6],[13,6],[14,6],[14,7],[14,8],[13,8],[12,8],[11,8],[10,8],[9,8],[8,9],[8,10],[8,11],[8,12],[8,13],[8,14],[7,14],[6,14],[6,13],[6,12],[6,11],[6,10],[6,9],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8],[0,7],[0,6]];
+const homePaths = { Red: [[1,7],[2,7],[3,7],[4,7],[5,7]], Green: [[7,1],[7,2],[7,3],[7,4],[7,5]], Yellow: [[13,7],[12,7],[11,7],[10,7],[9,7]], Blue: [[7,13],[7,12],[7,11],[7,10],[7,9]] };
+let dVal = 1, turn = 'Red', rolled = false;
+
+function drawBoard() {
+    ctx.fillStyle = "#fff"; ctx.fillRect(0,0,600,600);
+    const box = (x,y,c) => { 
+        ctx.fillStyle=c; ctx.fillRect(x*S,y*S,6*S,6*S);
+        ctx.fillStyle="rgba(255,255,255,0.4)"; 
+        [[1.5,1.5],[4.5,1.5],[1.5,4.5],[4.5,4.5]].forEach(p => {
+            ctx.beginPath(); ctx.arc((x+p[0])*S,(y+p[1])*S,22,0,7); ctx.fill();
+        });
+    };
+    box(0,0,COLORS.Red); box(9,0,COLORS.Green); box(0,9,COLORS.Blue); box(9,9,COLORS.Yellow);
+    ctx.fillStyle = COLORS.Red; ctx.fillRect(1*S, 7*S, 5*S, S); 
+    ctx.fillStyle = COLORS.Green; ctx.fillRect(7*S, 1*S, S, 5*S);
+    ctx.fillStyle = COLORS.Yellow; ctx.fillRect(9*S, 7*S, 5*S, S);
+    ctx.fillStyle = COLORS.Blue; ctx.fillRect(7*S, 9*S, S, 5*S);
+    const tri = (x1,y1,x2,y2,c) => { ctx.fillStyle=c; ctx.beginPath(); ctx.moveTo(300,300); ctx.lineTo(x1*S,y1*S); ctx.lineTo(x2*S,y2*S); ctx.fill(); };
+    tri(6,6,6,9,COLORS.Red); tri(6,6,9,6,COLORS.Green); tri(9,6,9,9,COLORS.Yellow); tri(6,9,9,9,COLORS.Blue);
+    ctx.strokeStyle = "#ddd"; for(let i=0; i<15; i++) for(let j=0; j<15; j++) if(!((i<6&&j<6)||(i>8&&j<6)||(i<6&&j>8)||(i>8&&j>8))) ctx.strokeRect(i*S,j*S,S,S);
+    ctx.fillStyle="#b45309"; ctx.font="22px Arial"; [[1,6],[2,8],[6,13],[8,12],[13,8],[12,6],[8,1],[6,2]].forEach(s => ctx.fillText("★", s[0]*S+8, s[1]*S+28));
+}
+
+function enterGame() {
+    myName = document.getElementById('playerName').value.trim();
+    currentRoom = document.getElementById('roomId').value.trim();
+    myColor = document.getElementById('pickColor').value;
+    if(!myName || !currentRoom) return alert("Bhai naam aur room daalo!");
+    db.ref('rooms/'+currentRoom+'/players/'+myColor).set(myName);
+    document.getElementById('ui-overlay').style.display = 'none';
+    document.getElementById('game-main').style.display = 'flex';
+    document.getElementById('status-msg').style.display = 'block';
+    if(myColor === 'Red') document.getElementById('adminStartBtn').style.display = 'block';
+    syncListeners();
+}
+
+function startGame() { db.ref('rooms/'+currentRoom+'/config').set({ gameStarted: true }); }
+
+function syncListeners() {
+    db.ref('rooms/'+currentRoom+'/players').on('value', snap => {
+        const ps = snap.val() || {};
+        for(let c in ps) { document.getElementById('name-'+c).innerText = ps[c]; document.getElementById('ui-'+c).classList.add('joined'); }
+    });
+    db.ref('rooms/'+currentRoom+'/config').on('value', snap => {
+        if(snap.val() && snap.val().gameStarted) { gameStarted = true; document.getElementById('adminStartBtn').style.display = 'none'; document.getElementById('status-msg').style.display = 'none'; updateUI(); }
+    });
+    db.ref('rooms/'+currentRoom+'/game').on('value', s => { 
+        const d=s.val(); if(d){tokens=d.tokens; turn=d.turn; dVal=d.dVal; rolled=d.rolled; updateUI();} 
+    });
+    db.ref('rooms/'+currentRoom+'/chats').on('value', s => {
+        const cb = document.getElementById('chat-msgs'); cb.innerHTML = '';
+        s.forEach(c => { const v=c.val(); cb.innerHTML += `<div class="chat-msg-item" style="border-left-color:${COLORS[v.color]}"><b>${v.user}:</b> ${v.text}</div>`; });
+        cb.scrollTop = cb.scrollHeight;
+    });
+}
+
+function handleRoll(c) {
+    if(!gameStarted || c !== myColor || c !== turn || rolled) return;
+    const diceEl = document.getElementById('dice-'+c);
+    diceEl.classList.add('rolling');
+    setTimeout(() => {
+        diceEl.classList.remove('rolling');
+        dVal = Math.floor(Math.random()*6)+1;
+        rolled = true;
+        const canMove = tokens[turn].p.some(tk => (tk.pos === -1 && dVal === 6) || (tk.pos >= 0 && tk.pos + dVal <= 55));
+        if(!canMove) setTimeout(next, 800); else sync();
+    }, 400);
+}
+
+function sync() { db.ref('rooms/'+currentRoom+'/game').set({tokens, turn, dVal, rolled}); }
+function next() { rolled=false; turn=['Red','Green','Yellow','Blue'][(['Red','Green','Yellow','Blue'].indexOf(turn)+1)%4]; sync(); }
+
+function updateUI() {
+    document.querySelectorAll('.p-ui').forEach(u => u.classList.remove('active'));
+    if(gameStarted) {
+        document.getElementById('ui-'+turn).classList.add('active');
+        document.getElementById('dice-'+turn).innerText = icons[dVal-1];
+    }
+    draw();
+}
+
+function checkKill(pos, color) {
+    if (SAFE_SPOTS.includes(pos)) return;
+    for (let c in tokens) {
+        if (c === color) continue;
+        tokens[c].p.forEach(tk => {
+            if (tk.pos === -1) return;
+            let myGlobal = (tokens[color].s + pos) % 52;
+            let otherGlobal = (tokens[c].s + tk.pos) % 52;
+            if (myGlobal === otherGlobal) {
+                tk.pos = -1; // Kill!
+                rolled = false; // Killer gets another turn
+            }
+        });
+    }
+}
+
+function draw() {
+    ctx.clearRect(0,0,600,600); drawBoard();
+    for(let c in tokens) {
+        tokens[c].p.forEach(tk => {
+            let x, y;
+            if(tk.pos===-1){ x=tk.hx*S; y=tk.hy*S; }
+            else if(tk.pos < 51){ let idx = (tokens[c].s + tk.pos) % 52; x = mainPath[idx][0]*S + 20; y = mainPath[idx][1]*S + 20; }
+            else if(tk.pos < 56) { let idx = tk.pos - 51; x = homePaths[c][idx][0]*S + 20; y = homePaths[c][idx][1]*S + 20; }
+            else { x=300; y=300; } // Won
+            
+            ctx.save();
+            ctx.shadowBlur = 10; ctx.shadowColor = "rgba(0,0,0,0.5)";
+            let grad = ctx.createRadialGradient(x-5, y-5, 2, x, y, 16);
+            grad.addColorStop(0, "white"); grad.addColorStop(0.4, tokens[c].c); grad.addColorStop(1, "black");
+            ctx.fillStyle = grad;
+            ctx.beginPath(); ctx.arc(x,y,16,0,7); ctx.fill();
+            ctx.fillStyle = "rgba(255,255,255,0.5)";
+            ctx.beginPath(); ctx.ellipse(x-5, y-5, 7, 3, Math.PI/4, 0, 7); ctx.fill();
+            ctx.restore();
+        });
+    }
+}
+
+function sendChat() {
+    const i = document.getElementById('chatInput');
+    if(i.value.trim()) db.ref('rooms/'+currentRoom+'/chats').push({user:myName, color:myColor, text:i.value.trim()});
+    i.value = '';
+}
+
+canvas.addEventListener('mousedown', e => {
+    if(!gameStarted || !rolled || turn !== myColor) return;
+    const r = canvas.getBoundingClientRect(); const mx=e.clientX-r.left, my=e.clientY-r.top;
+    tokens[turn].p.forEach(tk => {
+        let tx, ty;
+        if(tk.pos===-1){ tx=tk.hx*S; ty=tk.hy*S; }
+        else if(tk.pos < 51){ let idx = (tokens[turn].s + tk.pos) % 52; tx = mainPath[idx][0]*S + 20; ty = mainPath[idx][1]*S + 20; }
+        else if(tk.pos < 56) { let idx = tk.pos - 51; tx = homePaths[turn][idx][0]*S + 20; ty = homePaths[turn][idx][1]*S + 20; }
+        else { tx=300; ty=300; }
+
+        if(Math.hypot(mx-tx, my-ty) < 22){
+            if(dVal===6 && tk.pos===-1) { tk.pos=0; rolled=false; sync(); }
+            else if(tk.pos>=0 && tk.pos+dVal<=56) { 
+                tk.pos+=dVal; 
+                if (tk.pos < 51) checkKill(tk.pos, turn);
+                if(dVal===6 || tk.pos === 56) rolled=false; else next(); 
+                sync(); 
+            }
+        }
+    });
+});
+drawBoard();
+</script>
+</body>
+</html>
